@@ -44,10 +44,7 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleGithubRelease --stacktrace \
             -Parmsx2.applicationId=com.zksx2 \
-            -Parmsx2.versionName=1.0 \
-            -Parmsx2.marchExtra=-moutline-atomics \
-            -Parmsx2.pgo=optimize \
-            -Parmsx2.pgoProfile="$GITHUB_WORKSPACE/platforms/android/pgo/armsx2.profdata"
+            -Parmsx2.versionName=1.0
       - uses: actions/upload-artifact@v4
         with:
           name: ZKSX2-apk
