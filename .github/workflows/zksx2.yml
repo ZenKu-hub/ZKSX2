@@ -12,6 +12,11 @@ jobs:
           repository: ARMSX2/ARMSX2
           ref: "3.0.3"
           submodules: recursive
+      - name: Inicializar submódulos faltantes
+        run: |
+          git submodule sync --recursive
+          git submodule update --init --recursive --force
+          ls -la 3rdparty/shaderc/third_party || true
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
