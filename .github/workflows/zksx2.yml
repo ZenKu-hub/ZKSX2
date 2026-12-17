@@ -12,10 +12,14 @@ jobs:
           repository: ARMSX2/ARMSX2
           ref: "3.0.3"
           submodules: recursive
-      - name: Inicializar submódulos faltantes
+      - name: Sincronizar dependencias de shaderc
         run: |
           git submodule sync --recursive
           git submodule update --init --recursive --force
+          ls -la 3rdparty/shaderc/third_party || true
+          if [ -f 3rdparty/shaderc/utils/git-sync-deps ]; then
+            python3 3rdparty/shaderc/utils/git-sync-deps --treeless || python3 3rdparty/shaderc/utils/git-sync-deps
+          fi
           ls -la 3rdparty/shaderc/third_party || true
       - uses: actions/setup-java@v4
         with:
