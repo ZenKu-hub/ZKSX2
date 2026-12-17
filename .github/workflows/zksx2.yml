@@ -12,15 +12,36 @@ jobs:
           repository: ARMSX2/ARMSX2
           ref: "3.0.3"
           submodules: recursive
-      - name: Sincronizar dependencias de shaderc
+      - name: Preparar dependencias de shaderc y SPIRV-Tools
         run: |
+          set -e
           git submodule sync --recursive
           git submodule update --init --recursive --force
+
+          echo "=== Contenido de 3rdparty ==="
+          ls -la 3rdparty || true
+
+          echo "=== Contenido de 3rdparty/shaderc/third_party (antes) ==="
           ls -la 3rdparty/shaderc/third_party || true
+
           if [ -f 3rdparty/shaderc/utils/git-sync-deps ]; then
-            python3 3rdparty/shaderc/utils/git-sync-deps --treeless || python3 3rdparty/shaderc/utils/git-sync-deps
+            echo "=== Ejecutando git-sync-deps ==="
+            python3 3rdparty/shaderc/utils/git-sync-deps --treeless || python3 3rdparty/shaderc/utils/git-sync-deps || echo "git-sync-deps devolvio error"
           fi
+
+          echo "=== Contenido de 3rdparty/shaderc/third_party (despues) ==="
           ls -la 3rdparty/shaderc/third_party || true
+
+          # Si spirv-tools sigue sin existir ahí, buscar si ya existe en otra carpeta del repo
+          if [ ! -f 3rdparty/shaderc/third_party/spirv-tools/CMakeLists.txt ]; then
+            FOUND_SPIRV=$(find . -maxdepth 4 -iname "*spirv*tools*" -type d 2>/dev/null | head -n 1 || true)
+            echo "Carpeta SPIRV-Tools encontrada: ${FOUND_SPIRV:-ninguna}"
+            if [ -n "$FOUND_SPIRV" ] && [ -f "$FOUND_SPIRV/CMakeLists.txt" ]; then
+              rm -rf 3rdparty/shaderc/third_party/spirv-tools
+              ln -s "$(realpath "$FOUND_SPIRV")" 3rdparty/shaderc/third_party/spirv-tools
+              echo "Enlace creado hacia $FOUND_SPIRV"
+            fi
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
