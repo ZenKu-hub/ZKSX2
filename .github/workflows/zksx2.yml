@@ -33,6 +33,8 @@ jobs:
           java-version: "17"
       - name: Instalar NDK y CMake
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "cmake;3.31.6" >/dev/null || true
+      - name: Instalar objetivo Rust para Android
+        run: rustup target add aarch64-linux-android
       - name: Aplicar cambios de ZKSX2
         run: |
           python3 - <<'PY'
