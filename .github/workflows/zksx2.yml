@@ -6,12 +6,17 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           repository: ARMSX2/ARMSX2
           ref: "3.0.3"
           submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          path: propio
       - name: Descargar dependencias de shaderc
         run: |
           S=platforms/android/app/src/main/cpp/3rdparty/shaderc
@@ -45,16 +50,72 @@ jobs:
               assert viejo in t, f'No se encontró en {ruta}: {viejo}'
               p.write_text(t.replace(viejo, nuevo, 1), encoding='utf-8')
 
-          # Nombre visible
-          cambiar('src/main/res/values/strings.xml', '>ARMSX2</string>', '>ZKSX2</string>')
+          def todos(ruta, viejo, nuevo, minimo=1):
+              p = Path('platforms/android/app') / ruta
+              t = p.read_text(encoding='utf-8')
+              n = t.count(viejo)
+              assert n >= minimo, f'Solo {n} coincidencias en {ruta}: {viejo}'
+              p.write_text(t.replace(viejo, nuevo), encoding='utf-8')
+
+          # Nombre visible: icono del teléfono y textos de la interfaz.
+          # Los créditos y la licencia (PCSX2 y colaboradores de ARMSX2) se dejan igual.
+          todos('src/main/res/values/strings.xml', 'ARMSX2', 'ZKSX2', 2)
+          todos('src/main/java/com/armsx2/i18n/I18n.kt', 'ARMSX2', 'ZKSX2', 40)
+          todos('src/main/java/com/armsx2/ui/common/ArmsComponents.kt', '"ARMSX2"', '"ZKSX2"', 2)
+          todos('src/main/java/com/armsx2/ui/ps2/Ps2Menus.kt', '"ARMSX2 $version"', '"ZKSX2 $version"')
+          todos('src/main/java/com/armsx2/ui/ps2/Ps2View.kt', 'val text = "ARMSX2"', 'val text = "ZKSX2"')
+          todos('src/main/java/com/armsx2/ui/ps2/Ps2View.kt', '"Close ARMSX2"', '"Close ZKSX2"')
           # Instalación nueva: empieza con el perfil de gama baja
           cambiar('src/main/java/com/armsx2/config/ConfigStore.kt',
                   'val defaults = Settings()\n        return if',
                   'val defaults = Settings.lowEndPreset(Settings())\n        return if')
+          # Partidas en la nube (Copia de seguridad de Google): solo las memory cards
+          reglas = Path('platforms/android/app/src/main/res/xml')
+          (reglas / 'backup_rules.xml').write_text("""<?xml version="1.0" encoding="utf-8"?>
+          <full-backup-content>
+              <include domain="external" path="memcards"/>
+          </full-backup-content>
+          """.replace("\n          ", "\n"), encoding='utf-8')
+          (reglas / 'data_extraction_rules.xml').write_text("""<?xml version="1.0" encoding="utf-8"?>
+          <data-extraction-rules>
+              <cloud-backup>
+                  <include domain="external" path="memcards"/>
+              </cloud-backup>
+              <device-transfer>
+                  <include domain="external" path="memcards"/>
+              </device-transfer>
+          </data-extraction-rules>
+          """.replace("\n          ", "\n"), encoding='utf-8')
           # Sin actualizador: descargaría ARMSX2 en lugar de ZKSX2
           cambiar('build.gradle.kts',
                   '"IN_APP_UPDATER", "true"', '"IN_APP_UPDATER", "false"')
           PY
+      - name: Preparar clave de firma
+        env:
+          CLAVE: ${{ secrets.ZKSX2_CLAVE }}
+        run: |
+          set -e
+          if [ -z "$CLAVE" ]; then
+            echo "::error::Falta el secreto ZKSX2_CLAVE (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          K=platforms/android/zksx2.jks
+          if [ -f propio/clave-zksx2.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in propio/clave-zksx2.enc -out "$K" -pass env:CLAVE \
+              || { echo "::error::La contraseña de ZKSX2_CLAVE no coincide con la usada al crear la clave."; exit 1; }
+          else
+            keytool -genkeypair -keystore "$K" -storepass zksx2-firma -keypass zksx2-firma \
+              -alias zksx2 -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ZKSX2"
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in "$K" -out propio/clave-zksx2.enc -pass env:CLAVE
+            cd propio
+            git config user.name "ZKSX2 build"
+            git config user.email "zksx2@users.noreply.github.com"
+            git add clave-zksx2.enc
+            git commit -q -m "Clave de firma de ZKSX2 (cifrada)"
+            git push -q
+          fi
+          printf 'storeFile=zksx2.jks\nstorePassword=zksx2-firma\nkeyAlias=zksx2\nkeyPassword=zksx2-firma\n' \
+            > "$GITHUB_WORKSPACE/platforms/android/armsx2_keystore.properties"
       - name: Compilar APK
         working-directory: platforms/android
         run: |
@@ -62,6 +123,7 @@ jobs:
           ./gradlew :app:assembleGithubRelease --stacktrace \
             -Parmsx2.applicationId=com.zksx2 \
             -Parmsx2.versionName=1.0 \
+            -Parmsx2.versionCode=$((1100 + GITHUB_RUN_NUMBER)) \
             -Parmsx2.marchExtra=-moutline-atomics \
             -Parmsx2.pgo=optimize \
             -Parmsx2.pgoProfile="$GITHUB_WORKSPACE/platforms/android/pgo/armsx2.profdata"
@@ -70,3 +132,12 @@ jobs:
           name: ZKSX2-apk
           path: platforms/android/app/build/outputs/apk/github/release/*.apk
           if-no-files-found: error
+      - name: Publicar Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp platforms/android/app/build/outputs/apk/github/release/*.apk ZKSX2.apk
+          gh release create "v1.0-${{ github.run_number }}" ZKSX2.apk \
+            --repo "${{ github.repository }}" \
+            --title "ZKSX2 compilación ${{ github.run_number }}" \
+            --notes "Fork no oficial de ARMSX2 3.0.3 (basado en PCSX2), licencia GPL-3.0. Código original: https://github.com/ARMSX2/ARMSX2/tree/3.0.3 . Cambios de ZKSX2: archivo .github/workflows/zksx2.yml de este repositorio."
