@@ -12,59 +12,21 @@ jobs:
           repository: ARMSX2/ARMSX2
           ref: "3.0.3"
           submodules: recursive
-      - name: Preparar dependencias de shaderc y SPIRV-Tools
+      - name: Descargar dependencias de shaderc
         run: |
-          git submodule sync --recursive || true
-          git submodule update --init --recursive --force || true
-
-          if [ -f 3rdparty/shaderc/utils/git-sync-deps ]; then
-            python3 3rdparty/shaderc/utils/git-sync-deps --treeless || python3 3rdparty/shaderc/utils/git-sync-deps || true
-          fi
-
-          python3 - <<'PY'
-          import re
-          import subprocess
-          from pathlib import Path
-
-          shaderc_dir = Path("3rdparty/shaderc")
-          tp_dir = shaderc_dir / "third_party"
-          tp_dir.mkdir(parents=True, exist_ok=True)
-          deps_file = shaderc_dir / "DEPS"
-          deps_text = deps_file.read_text(encoding="utf-8", errors="ignore") if deps_file.exists() else ""
-
-          def parse_dep(var_name, fallback_url):
-              m = re.search(rf"{re.escape(var_name)}\s*[:=]\s*['\"]([^'\"]+)['\"]", deps_text)
-              url = m.group(1) if m else fallback_url
-              # Formato habitual en DEPS: url + '@' + rev o rev separado
-              rev = None
-              if "@" in url:
-                  url, rev = url.rsplit("@", 1)
-              else:
-                  m_rev = re.search(rf"{re.escape(var_name)}_(?:rev|revision|commit)\s*[:=]\s*['\"]([0-9a-fA-F]+)['\"]", deps_text)
-                  if m_rev:
-                      rev = m_rev.group(1)
-              return url, rev
-
-          def ensure_dep(folder_name, dep_var, fallback_url):
-              dest = tp_dir / folder_name
-              if (dest / "CMakeLists.txt").exists():
-                  print(f"[OK] {folder_name} ya existe en {dest}")
-                  return
-              if dest.exists():
-                  subprocess.run(["rm", "-rf", str(dest)], check=True)
-              url, rev = parse_dep(dep_var, fallback_url)
-              print(f"[CLONE] Descargando {folder_name} desde {url} (rev={rev or 'HEAD'})...")
-              subprocess.run(["git", "clone", "--depth", "1", url, str(dest)], check=False)
-              if not (dest / "CMakeLists.txt").exists() and rev:
-                  subprocess.run(["rm", "-rf", str(dest)], check=True)
-                  subprocess.run(["git", "clone", url, str(dest)], check=True)
-                  subprocess.run(["git", "-C", str(dest), "checkout", rev], check=True)
-
-          ensure_dep("spirv-tools", "spirv_tools", "https://github.com/KhronosGroup/SPIRV-Tools.git")
-          ensure_dep("spirv-headers", "spirv_headers", "https://github.com/KhronosGroup/SPIRV-Headers.git")
-          PY
-
-          ls -la 3rdparty/shaderc/third_party || true
+          S=platforms/android/app/src/main/cpp/3rdparty/shaderc
+          bajar() {  # carpeta, url, revisión (la que pide shaderc en su archivo DEPS)
+            rm -rf "$S/third_party/$1"; mkdir -p "$S/third_party/$1"
+            git -C "$S/third_party/$1" init -q
+            git -C "$S/third_party/$1" fetch -q --depth 1 "$2" "$3"
+            git -C "$S/third_party/$1" checkout -q FETCH_HEAD
+          }
+          rev() { grep -oP "'$1': '\K[0-9a-f]+" "$S/DEPS"; }
+          K=https://github.com/KhronosGroup
+          bajar glslang "$K/glslang.git" "$(rev glslang_revision)"
+          bajar spirv-headers "$K/SPIRV-Headers.git" "$(rev spirv_headers_revision)"
+          bajar spirv-tools "$K/SPIRV-Tools.git" "$(rev spirv_tools_revision)"
+          ls "$S/third_party/spirv-tools/CMakeLists.txt" "$S/third_party/glslang/CMakeLists.txt" "$S/third_party/spirv-headers/CMakeLists.txt"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -97,7 +59,10 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleGithubRelease --stacktrace \
             -Parmsx2.applicationId=com.zksx2 \
-            -Parmsx2.versionName=1.0
+            -Parmsx2.versionName=1.0 \
+            -Parmsx2.marchExtra=-moutline-atomics \
+            -Parmsx2.pgo=optimize \
+            -Parmsx2.pgoProfile="$GITHUB_WORKSPACE/platforms/android/pgo/armsx2.profdata"
       - uses: actions/upload-artifact@v4
         with:
           name: ZKSX2-apk
