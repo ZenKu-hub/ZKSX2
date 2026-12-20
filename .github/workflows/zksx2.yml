@@ -8,6 +8,12 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: write
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,6 +46,166 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "cmake;3.31.6" >/dev/null || true
       - name: Instalar objetivo Rust para Android
         run: rustup target add aarch64-linux-android
+      - name: Crear icono y logo animado de ZKSX2
+        run: |
+          set -e
+          pip install --break-system-packages pillow numpy >/dev/null
+          python3 - platforms/android/app/src/main/res <<'PY'
+          import sys, math
+          import numpy as np
+          from PIL import Image, ImageDraw
+          S = 2048  # se dibuja al doble y se reduce, para bordes suaves
+          RES = sys.argv[1]
+          # Anillo de 7 esferas como el menú de la PS2 (misma idea que Ps2OrbsIcon.kt de la app)
+          CX, CY, R, LEAN, TILT = 0.5, 0.5, 0.42, 0.34, -0.30
+          def lugar(a):
+              x, z = math.cos(a), math.sin(a)
+              px, py = x * R, -z * R * LEAN
+              ct, st = math.cos(TILT), math.sin(TILT)
+              return CX + px * ct - py * st, CY + px * st + py * ct, z
+          def disco(cap, cx, cy, rad, rgb, alfa):
+              ImageDraw.Draw(cap, 'RGBA').ellipse((cx - rad, cy - rad, cx + rad, cy + rad),
+                  fill=rgb + (max(0, min(255, int(alfa * 255))),))
+          def brillo(cap, cx, cy, rad, alfa):
+              n = int(rad * 2) + 2
+              yy, xx = np.mgrid[0:n, 0:n]; r = np.clip(np.hypot(xx - n / 2, yy - n / 2) / rad, 0, 1)
+              c0, c1 = np.array([0x9F, 0xD8, 0xFF]), np.array([0x3C, 0x8F, 0xD0])
+              t = np.interp(r, [0, .35, 1], [0, 1, 1])[..., None]
+              a = np.interp(r, [0, .35, 1], [.85, .45, 0]) * alfa
+              spr = np.dstack([c0 + (c1 - c0) * t, a * 255]).astype('uint8')
+              s = Image.fromarray(spr, 'RGBA'); cap.paste(s, (int(cx - n / 2), int(cy - n / 2)), s)
+          def orbes(cap, giro, capa='todo', mono=False):
+              """capa: 'lejos' (detrás de las letras), 'cerca' (delante) o 'todo'."""
+              W = cap.size[0]; paso = 2 * math.pi / 7
+              ks = [k for k in range(7) if capa == 'todo' or (capa == 'cerca') == (math.sin(giro + k * paso) >= 0)]
+              for k in sorted(ks, key=lambda k: math.sin(giro + k * paso)):
+                  x, y, z = lugar(giro + k * paso); prof = 0.6 + 0.4 * (z + 1) / 2
+                  if mono: disco(cap, x * W, y * W, W * 0.035 * prof, (0, 0, 0), 1); continue
+                  for i in range(1, 10):                 # estela
+                      xt, yt, zt = lugar(giro + k * paso - i * 0.075); pt = 0.55 + 0.45 * (zt + 1) / 2
+                      disco(cap, xt * W, yt * W, W * 0.022 * pt, (0x3A, 0x7F, 0xB8), 0.55 * (1 - i / 10) * pt)
+                  brillo(cap, x * W, y * W, W * 0.11 * prof, prof)
+                  disco(cap, x * W, y * W, W * 0.026 * prof, (255, 255, 255), prof)
+
+          def f(pts): return [(x * S / 100, y * S / 100) for x, y in pts]
+          Z = [(24,36),(47,36),(47,41.5),(33,60),(47,60),(47,66),(24,66),(24,60.5),(38,42),(24,42)]
+          K = [[(54,36),(60,36),(60,66),(54,66)], [(60,50.5),(73.5,36),(79,36),(60,56.5)], [(60,51.5),(73.5,66),(79,66),(60,45.5)]]
+          def letras(im, c1, c2):
+              d = ImageDraw.Draw(im); d.polygon(f(Z), fill=c1)
+              for poly in K: d.polygon(f(poly), fill=c2)
+          def final(im): return im.resize((1024, 1024), Image.LANCZOS)
+          GIRO = 0.9
+          # 1) logo a color con el anillo de bolitas fijo (icono del teléfono)
+          im = Image.new('RGBA', (S, S), (11, 29, 56, 255))
+          orbes(im, GIRO, 'lejos'); letras(im, (255,255,255,255), (55,213,255,255)); orbes(im, GIRO, 'cerca')
+          final(im.convert('RGB')).save(RES + '/drawable/savetowerforeground.png')
+          # 2) solo las letras, fondo transparente (dentro de la app las bolitas giran por código)
+          pl = Image.new('RGBA', (S, S), (0, 0, 0, 0)); letras(pl, (255,255,255,255), (55,213,255,255))
+          final(pl).save(RES + '/drawable/zk_logo_plain.png')
+          # 3) capa monocroma (el sistema la tiñe)
+          m = Image.new('RGBA', (S, S), (0, 0, 0, 0)); letras(m, (0,0,0,255), (0,0,0,255)); orbes(m, GIRO, 'todo', mono=True)
+          final(m).save(RES + '/drawable-nodpi/ic_launcher_monochrome_art.png')
+          # 4) fondo del icono del lanzador: mismo azul plano
+          open(RES + '/drawable/ic_launcher_background.xml', 'w').write(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
+              '    <solid android:color="#0B1D38" />\n</shape>\n')
+          PY
+          cat > platforms/android/app/src/main/java/com/armsx2/ui/common/ZkOrbsLogo.kt <<'FIN_KT'
+          package com.armsx2.ui.common
+
+          import androidx.compose.animation.core.LinearEasing
+          import androidx.compose.animation.core.RepeatMode
+          import androidx.compose.animation.core.animateFloat
+          import androidx.compose.animation.core.infiniteRepeatable
+          import androidx.compose.animation.core.rememberInfiniteTransition
+          import androidx.compose.animation.core.tween
+          import androidx.compose.foundation.Image
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.draw.drawBehind
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.drawscope.DrawScope
+          import androidx.compose.ui.res.painterResource
+          import com.armsx2.R
+          import kotlin.math.PI
+          import kotlin.math.cos
+          import kotlin.math.sin
+
+          /** ZKSX2 logo: "ZK" with the PS2 boot-menu ring of seven orbs turning around it. */
+          @Composable
+          fun ZkOrbsLogo(modifier: Modifier = Modifier) {
+              val turn by rememberInfiniteTransition(label = "zk-orbs").animateFloat(
+                  initialValue = 0f, targetValue = 1f,
+                  animationSpec = infiniteRepeatable(tween(7000, easing = LinearEasing), RepeatMode.Restart),
+                  label = "zk-orbs-turn",
+              )
+              Box(modifier.clip(CircleShape).background(Color(0xFF0B1D38))) {
+                  // The far half of the ring goes behind the letters, the near half in front.
+                  Spacer(Modifier.fillMaxSize().drawBehind { zkOrbs(turn, false) })
+                  Image(
+                      painter = painterResource(id = R.drawable.zk_logo_plain),
+                      contentDescription = "ZKSX2",
+                      modifier = Modifier.fillMaxSize(),
+                  )
+                  Spacer(Modifier.fillMaxSize().drawBehind { zkOrbs(turn, true) })
+              }
+          }
+
+          private fun DrawScope.zkOrbs(turn: Float, near: Boolean) {
+              val w = size.width
+              val cx = w * 0.5f
+              val cy = size.height * 0.5f
+              val r = w * 0.42f
+              val lean = 0.34f
+              val tilt = -0.30f
+              val ct = cos(tilt)
+              val st = sin(tilt)
+              val step = 2f * PI.toFloat() / 7f
+              for (k in 0 until 7) {
+                  val a = turn * 2f * PI.toFloat() + k * step
+                  if ((sin(a) >= 0f) != near) continue
+                  for (i in 1..9) {
+                      val ai = a - i * 0.075f
+                      val z = sin(ai)
+                      val px = cos(ai) * r
+                      val py = -z * r * lean
+                      val depth = 0.55f + 0.45f * (z + 1f) / 2f
+                      drawCircle(
+                          Color(0xFF3A7FB8).copy(alpha = 0.5f * (1f - i / 10f) * depth),
+                          w * 0.022f * depth,
+                          Offset(cx + px * ct - py * st, cy + px * st + py * ct),
+                      )
+                  }
+                  val z = sin(a)
+                  val px = cos(a) * r
+                  val py = -z * r * lean
+                  val ox = cx + px * ct - py * st
+                  val oy = cy + px * st + py * ct
+                  val depth = 0.6f + 0.4f * (z + 1f) / 2f
+                  val glow = w * 0.11f * depth
+                  drawCircle(
+                      Brush.radialGradient(
+                          0f to Color(0xFF9FD8FF).copy(alpha = 0.85f * depth),
+                          0.35f to Color(0xFF3C8FD0).copy(alpha = 0.45f * depth),
+                          1f to Color.Transparent,
+                          center = Offset(ox, oy), radius = glow,
+                      ),
+                      glow, Offset(ox, oy),
+                  )
+                  drawCircle(Color.White.copy(alpha = depth), w * 0.026f * depth, Offset(ox, oy))
+              }
+          }
+          FIN_KT
       - name: Aplicar cambios de ZKSX2
         run: |
           python3 - <<'PY'
@@ -62,6 +228,13 @@ jobs:
           todos('src/main/res/values/strings.xml', 'ARMSX2', 'ZKSX2', 2)
           todos('src/main/java/com/armsx2/i18n/I18n.kt', 'ARMSX2', 'ZKSX2', 40)
           todos('src/main/java/com/armsx2/ui/common/ArmsComponents.kt', '"ARMSX2"', '"ZKSX2"', 2)
+          cambiar('src/main/java/com/armsx2/ui/common/ArmsComponents.kt',
+                  '        Image(\n'
+                  '            painter = painterResource(id = R.drawable.savetowerforeground),\n'
+                  '            contentDescription = "ZKSX2",\n'
+                  '            modifier = Modifier.size(iconSize).clip(CircleShape),\n'
+                  '        )',
+                  '        ZkOrbsLogo(Modifier.size(iconSize))')
           todos('src/main/java/com/armsx2/ui/ps2/Ps2Menus.kt', '"ARMSX2 $version"', '"ZKSX2 $version"')
           todos('src/main/java/com/armsx2/ui/ps2/Ps2View.kt', 'val text = "ARMSX2"', 'val text = "ZKSX2"')
           todos('src/main/java/com/armsx2/ui/ps2/Ps2View.kt', '"Close ARMSX2"', '"Close ZKSX2"')
@@ -86,6 +259,11 @@ jobs:
               </device-transfer>
           </data-extraction-rules>
           """.replace("\n          ", "\n"), encoding='utf-8')
+          # Contador de FPS y velocidad visibles desde el inicio
+          cambiar('src/main/java/com/armsx2/config/Settings.kt',
+                  'val osdShowFps: Boolean = false,', 'val osdShowFps: Boolean = true,')
+          cambiar('src/main/java/com/armsx2/config/Settings.kt',
+                  'val osdShowSpeed: Boolean = false,', 'val osdShowSpeed: Boolean = true,')
           # Sin actualizador: descargaría ARMSX2 en lugar de ZKSX2
           cambiar('build.gradle.kts',
                   '"IN_APP_UPDATER", "true"', '"IN_APP_UPDATER", "false"')
@@ -116,6 +294,20 @@ jobs:
           fi
           printf 'storeFile=zksx2.jks\nstorePassword=zksx2-firma\nkeyAlias=zksx2\nkeyPassword=zksx2-firma\n' \
             > "$GITHUB_WORKSPACE/platforms/android/armsx2_keystore.properties"
+      - name: Instalar ccache
+        run: |
+          v=4.14.3; d="ccache-$v-linux-x86_64-musl-static"
+          curl -fsSL --retry 5 -o ccache.tar.gz "https://github.com/ccache/ccache/releases/download/v$v/$d.tar.gz"
+          echo "e4583fd653b794a480b9915358679a75cdd7a7010dd865eaf4cbdc61e665a3f0  ccache.tar.gz" | sha256sum -c -
+          tar -xzf ccache.tar.gz && sudo install "$d/ccache" /usr/local/bin/ccache
+          rm -rf ccache.tar.gz "$d"
+      - name: Restaurar caché de compilación
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-zksx2-${{ github.run_id }}
+          restore-keys: ccache-zksx2-
       - name: Compilar APK
         working-directory: platforms/android
         run: |
@@ -127,6 +319,12 @@ jobs:
             -Parmsx2.marchExtra=-moutline-atomics \
             -Parmsx2.pgo=optimize \
             -Parmsx2.pgoProfile="$GITHUB_WORKSPACE/platforms/android/pgo/armsx2.profdata"
+      - name: Guardar caché de compilación
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: ZKSX2-apk
